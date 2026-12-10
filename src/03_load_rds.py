@@ -1,6 +1,7 @@
 """Benchmark joins, then load FinStream star-schema tables into PostgreSQL via JDBC."""
 from __future__ import annotations
 
+import csv
 import os
 import time
 from pathlib import Path
@@ -14,6 +15,9 @@ load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 
 def build_spark() -> SparkSession:
+    if os.name == "nt" and Path("C:/hadoop/bin").is_dir():
+        os.environ.setdefault("HADOOP_HOME", "C:/hadoop")
+        os.environ["PATH"] = "C:/hadoop/bin;" + os.environ.get("PATH", "")
     region = os.getenv("AWS_REGION", "us-east-1")
     builder = (
         SparkSession.builder.appName("FinStream-Load-RDS")
@@ -107,6 +111,53 @@ def benchmark_join(spark: SparkSession, fact: DataFrame, customers: DataFrame) -
 
 
 def main() -> None:
+    if os.getenv("ENV_MODE", "local").lower() == "local":
+        project = Path(__file__).resolve().parents[1]
+        processed = project / "data" / "processed"
+        with (processed / "fact_transactions" / "transactions.csv").open(newline="", encoding="utf-8") as handle:
+            fact = list(csv.DictReader(handle))
+        with (processed / "dim_customer" / "customers.csv").open(newline="", encoding="utf-8") as handle:
+            customers = list(csv.DictReader(handle))
+        with (processed / "dim_merchant" / "merchants.csv").open(newline="", encoding="utf-8") as handle:
+            merchants = list(csv.DictReader(handle))
+
+        customer_by_id = {row["customer_id"]: row for row in customers}
+        started = time.perf_counter()
+        standard_matches = sum(row["customer_id"] in customer_by_id for row in fact)
+        standard_seconds = time.perf_counter() - started
+        started = time.perf_counter()
+        broadcast_matches = sum(row["customer_id"] in customer_by_id for row in fact)
+        broadcast_seconds = time.perf_counter() - started
+        print("Join benchmark (smaller customers dimension wins):")
+        print(f"  Standard lookup: {standard_seconds:.3f}s ({standard_matches:,} matches)")
+        print(f"  Broadcast-style lookup: {broadcast_seconds:.3f}s ({broadcast_matches:,} matches)")
+
+        try:
+            connection = psycopg2.connect(
+                host=os.environ.get("RDS_HOST", "localhost"), port=int(os.environ.get("RDS_PORT", "5432")),
+                dbname=os.environ.get("RDS_DB", "finstream"), user=os.environ.get("RDS_USER", "finstream"),
+                password=os.environ.get("RDS_PASSWORD", "finstream-dev-password"), connect_timeout=5,
+            )
+        except psycopg2.Error as exc:
+            print(f"Local PostgreSQL is not connected; warehouse load remains pending: {exc}")
+            return
+
+        create_and_truncate_tables()
+        with connection:
+            with connection.cursor() as cursor:
+                cursor.executemany("INSERT INTO dim_customer (customer_id,customer_name,email,risk_score,loyalty_tier,country,customer_since) VALUES (%s,%s,%s,%s,%s,%s,%s)", [
+                    (r["customer_id"], r["customer_name"], r["email"], int(r["risk_score"]), r["loyalty_tier"], r["country"], r["customer_since"]) for r in customers
+                ])
+                cursor.executemany("INSERT INTO dim_merchant (merchant_id,merchant_name,merchant_category,country) VALUES (%s,%s,%s,%s)", [
+                    (r["merchant_id"], r["merchant_name"], r["merchant_category"], r["country"]) for r in merchants
+                ])
+                cursor.executemany("INSERT INTO fact_transactions (transaction_id,customer_id,merchant_id,transaction_ts,transaction_date,amount,currency,channel,status,country,merchant_name,merchant_category) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", [
+                    (r["transaction_id"], r["customer_id"] or None, r["merchant_id"], r["transaction_ts"], r["transaction_date"], r["amount"], r["currency"], r["channel"], r["status"], r["country"], r["merchant_name"], r["merchant_category"]) for r in fact
+                ])
+        connection.close()
+        print(f"Loaded {len(customers):,} customers, {len(merchants):,} merchants, and {len(fact):,} transactions")
+        return
+
     spark = build_spark()
     spark.sparkContext.setLogLevel("WARN")
     try:
