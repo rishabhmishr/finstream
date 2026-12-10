@@ -92,8 +92,8 @@ def main() -> None:
         shutil.copy2(raw / "customers" / "customers.csv", processed / "dim_customer" / "customers.csv")
         shutil.copy2(raw / "merchants" / "merchants.csv", processed / "dim_merchant" / "merchants.csv")
 
-        deduped: dict[str, dict[str, str]] = {}
-        invalid: list[dict[str, str]] = []
+        local_deduped: dict[str, dict[str, str]] = {}
+        local_invalid: list[dict[str, str]] = []
         with (raw / "transactions" / "transactions.csv").open(newline="", encoding="utf-8") as handle:
             for row in csv.DictReader(handle):
                 reason = None
@@ -115,16 +115,16 @@ def main() -> None:
                 if reason:
                     invalid_row = dict(row)
                     invalid_row["error_reason"] = reason
-                    invalid.append(invalid_row)
+                    local_invalid.append(invalid_row)
                     continue
-                deduped[row["transaction_id"]] = row
+                local_deduped[row["transaction_id"]] = row
 
         fact_fields = ["transaction_id", "customer_id", "merchant_id", "transaction_ts", "transaction_date", "amount", "currency", "channel", "status", "country", "merchant_name", "merchant_category"]
         (processed / "fact_transactions").mkdir(parents=True, exist_ok=True)
         with (processed / "fact_transactions" / "transactions.csv").open("w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=fact_fields)
             writer.writeheader()
-            for row in deduped.values():
+            for row in local_deduped.values():
                 merchant = merchant_by_id.get(row["merchant_id"], {})
                 enriched = {
                     "transaction_id": row["transaction_id"], "customer_id": row["customer_id"], "merchant_id": row["merchant_id"],
@@ -134,15 +134,15 @@ def main() -> None:
                 }
                 writer.writerow(enriched)
 
-        if invalid:
-            invalid_fields = list(invalid[0].keys())
+        if local_invalid:
+            invalid_fields = list(local_invalid[0].keys())
             with (quarantine / "transactions" / "transactions.csv").open("w", newline="", encoding="utf-8") as handle:
                 writer = csv.DictWriter(handle, fieldnames=invalid_fields)
                 writer.writeheader()
-                writer.writerows(invalid)
+                writer.writerows(local_invalid)
 
-        print(f"Valid deduplicated transactions: {len(deduped):,}")
-        print(f"Quarantined rows: {len(invalid):,}")
+        print(f"Valid deduplicated transactions: {len(local_deduped):,}")
+        print(f"Quarantined rows: {len(local_invalid):,}")
         return
 
     spark = build_spark()
