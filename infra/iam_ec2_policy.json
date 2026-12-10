@@ -1,0 +1,28 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "FinStreamListBucketPrefixes",
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket", "s3:GetBucketLocation"],
+      "Resource": "arn:aws:s3:::finstream-lakehouse-dev",
+      "Condition": {"StringLike": {"s3:prefix": ["raw/*", "processed/*", "quarantine/*"]}}
+    },
+    {
+      "Sid": "FinStreamObjectAccess",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Resource": [
+        "arn:aws:s3:::finstream-lakehouse-dev/raw/*",
+        "arn:aws:s3:::finstream-lakehouse-dev/processed/*",
+        "arn:aws:s3:::finstream-lakehouse-dev/quarantine/*"
+      ]
+    },
+    {
+      "Sid": "CloudWatchMetricsLogs",
+      "Effect": "Allow",
+      "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents", "cloudwatch:PutMetricData"],
+      "Resource": "*"
+    }
+  ]
+}

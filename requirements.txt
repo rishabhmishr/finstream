@@ -1,0 +1,5 @@
+pyspark==3.5.3
+boto3==1.35.90
+psycopg2-binary==2.9.10
+python-dotenv==1.0.1
+faker==33.1.0
